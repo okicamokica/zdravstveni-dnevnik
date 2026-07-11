@@ -10,7 +10,8 @@
     
     <title>Zdravstveni Dnevnik v22</title>
     
-    <link rel="manifest" href='data:application/manifest+json,{"name":"Dnevnik Zdravlja","short_name":"Zdravlje","start_url":".","display":"standalone","background_color":"#f0f2f5","theme_color":"#2563eb","icons":[{"src":"https://cdn-icons-png.flaticon.com/512/3004/3004451.png","sizes":"512x512","type":"image/png"}]}'>
+    <!-- Poveznica na vanjski manifest za ispravnu instalaciju -->
+    <link rel="manifest" href="manifest.json">
 
     <style>
         :root { --bg: #f0f2f5; --card: #ffffff; --primary: #2563eb; --success: #059669; --danger: #ef4444; --secondary: #64748b; --brown: #78350f; --note: #fef3c7; --state: #6366f1; }
@@ -137,7 +138,18 @@
     <div id="pregled-tab" class="tab-content">
         <input type="text" id="search-input" placeholder="🔍 Pretraži sve (npr. 'nema stolice', 'piletina', 'tlak'...)" onkeyup="renderGroupedHistory()">
         <div id="grouped-history"></div>
-        <button class="btn-main" style="background:#10b981; color:white; margin-top:20px;" onclick="exportToCSV()">IZVEZI CSV 📥</button>
+        
+        <!-- Pristupačniji i napredniji izvoz podataka po mjesecima -->
+        <div class="card" style="margin-top: 20px; border: 1px solid #10b981;">
+            <h3 style="color: #10b981; border-bottom-color: #10b981;">📥 Izvoz podataka (CSV)</h3>
+            <label for="export-month">Odaberi razdoblje za izvoz:</label>
+            <select id="export-month" style="margin-bottom: 10px; border-color: #10b981;">
+                <option value="all">🔄 Sveukupna povijest (svi unosi)</option>
+                <option value="current">📅 Samo tekući mjesec</option>
+                <option value="prev">📅 Prethodni mjesec</option>
+            </select>
+            <button class="btn-main" style="background:#10b981; color:white;" onclick="exportToCSV()">PREUZMI CSV DATOTEKU</button>
+        </div>
     </div>
 
     <div id="pdf-tab" class="tab-content">
@@ -147,19 +159,13 @@
 </div>
 
 <script>
-    // --- PWA SERVICE WORKER REGISTRACIJA ---
+    // --- ISPRAVNA REGISTRACIJA VANJSKOG SERVICE WORKERA ---
     if ('serviceWorker' in navigator) {
-        const swCode = `
-            const CACHE_NAME = 'zdravlje-v22';
-            self.addEventListener('install', e => {
-                e.waitUntil(caches.open(CACHE_NAME).then(cache => cache.addAll(['./'])));
-            });
-            self.addEventListener('fetch', e => {
-                e.respondWith(caches.match(e.request).then(res => res || fetch(e.request)));
-            });
-        `;
-        const blob = new Blob([swCode], { type: 'application/javascript' });
-        navigator.serviceWorker.register(URL.createObjectURL(blob));
+        window.addEventListener('load', () => {
+            navigator.serviceWorker.register('sw.js')
+                .then(reg => console.log('Service Worker registriran!', reg))
+                .catch(err => console.error('Greška pri registraciji SW-a:', err));
+        });
     }
 
     // Instalacijski gumb logika
@@ -273,26 +279,110 @@
     function deleteRecord(id) { if(confirm("Obriši zapis?")) { let db = JSON.parse(localStorage.getItem('medLog_v14') || "[]"); db = db.filter(e => e.id !== id); localStorage.setItem('medLog_v14', JSON.stringify(db)); renderGroupedHistory(); } }
     function deleteDay(date) { if(confirm("Obriši cijeli dan?")) { let db = JSON.parse(localStorage.getItem('medLog_v14') || "[]"); db = db.filter(e => e.datum !== date); localStorage.setItem('medLog_v14', JSON.stringify(db)); renderGroupedHistory(); } }
     
+    // --- POPRAVLJEN I PRISTUPAČNIJI IZVOZ PO MJESECIMA ---
     function exportToCSV() {
-        const db = JSON.parse(localStorage.getItem('medLog_v14') || "[]");
+        let db = JSON.parse(localStorage.getItem('medLog_v14') || "[]");
+        if (db.length === 0) {
+            alert("Nema podataka za izvoz!");
+            return;
+        }
+
+        const filterType = document.getElementById('export-month').value;
+        const now = new Date();
+        const currentYear = now.getFullYear();
+        const currentMonth = now.getMonth();
+
+        let filename = "dnevnik_zdravlja_sve";
+
+        if (filterType === "current" || filterType === "prev") {
+            let targetMonth = currentMonth;
+            let targetYear = currentYear;
+
+            if (filterType === "prev") {
+                targetMonth = currentMonth - 1;
+                if (targetMonth < 0) {
+                    targetMonth = 11;
+                    targetYear = currentYear - 1;
+                }
+            }
+
+            db = db.filter(e => {
+                if (!e.datum) return false;
+                const entryDate = new Date(e.datum);
+                return entryDate.getMonth() === targetMonth && entryDate.getFullYear() === targetYear;
+            });
+
+            const mjesecNaziv = (targetMonth + 1).toString().padStart(2, '0');
+            filename = `dnevnik_zdravlja_${targetYear}_${mjesecNaziv}`;
+        }
+
+        if (db.length === 0) {
+            alert("Nema spremljenih unosa za odabrano razdoblje!");
+            return;
+        }
+
+        // Kronološki red unutar datoteke (od najstarijeg prema najnovijem)
+        db.sort((a, b) => new Date(a.datum + 'T' + a.vrijeme) - new Date(b.datum + 'T' + b.vrijeme));
+
         let csv = "\uFEFFDatum,Vrijeme,Hrana,Lijekovi,Stolica,Tlak,Temp,Bol,Alergija,Napomena\n";
-        db.forEach(e => { csv += `${e.datum},${e.vrijeme},"${e.hrana.map(f=>f.name).join(";")}", "${e.lijekovi.map(l=>l.name).join(";")}", "${e.stolica}", "${e.tlak}", "${e.temp}", "${e.bol}", "${e.alergija}", "${(e.napomena||"").replace(/"/g, '""')}"\n`; });
+        db.forEach(e => { 
+            csv += `${e.datum},${e.vrijeme},"${e.hrana.map(f=>f.name).join(";")}", "${e.lijekovi.map(l=>l.name).join(";")}", "${e.stolica}", "${e.tlak}", "${e.temp}", "${e.bol}", "${e.alergija}", "${(e.napomena||"").replace(/"/g, '""')}"\n`; 
+        });
+        
         const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-        const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = `dnevnik_zdravlja.csv`; link.click();
+        const link = document.createElement("a"); 
+        link.href = URL.createObjectURL(blob); 
+        link.download = `${filename}.csv`; 
+        link.click();
     }
 
+    // --- POPRAVLJEN I PRECIZAN UVOZ CSV DATOTEKA (ZNAK PO ZNAK) ---
     function importCSV() {
         const fileInput = document.getElementById('csv-file'); if (!fileInput.files.length) return;
         const reader = new FileReader(); reader.onload = function(e) {
-            const rows = e.target.result.split('\n').slice(1);
+            const lines = e.target.result.split('\n').map(l => l.trim()).filter(l => l.length > 0);
+            const rows = lines.slice(1);
             let db = JSON.parse(localStorage.getItem('medLog_v14') || "[]");
+            
             rows.forEach(row => {
-                const cols = row.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/);
-                if (cols.length >= 5) {
-                    db.push({ id: Date.now() + Math.random(), datum: cols[0].trim(), vrijeme: cols[1].trim(), hrana: cols[2].replace(/"/g, "").split(";").map(x => ({ name: x.trim(), meals: [] })), lijekovi: cols[3].replace(/"/g, "").split(";").map(x => ({ name: x.trim(), time: cols[1], extra: "" })), stolica: cols[4].replace(/"/g, "").trim(), tlak: cols[5]?cols[5].replace(/"/g, ""):"", temp: cols[6]?cols[6].replace(/"/g, ""):"", bol: cols[7]?cols[7].replace(/"/g, ""):"", alergija: cols[8]?cols[8].replace(/"/g, ""):"", napomena: cols[9]?cols[9].replace(/"/g, ""):"" });
+                let cols = [];
+                let insideQuotes = false;
+                let currentField = "";
+                
+                for (let i = 0; i < row.length; i++) {
+                    let char = row[i];
+                    if (char === '"') {
+                        insideQuotes = !insideQuotes;
+                    } else if (char === ',' && !insideQuotes) {
+                        cols.push(currentField.trim());
+                        currentField = "";
+                    } else {
+                        currentField += char;
+                    }
+                }
+                cols.push(currentField.trim());
+
+                if (cols.length >= 2 && cols[0] !== "") {
+                    const clean = (val) => (val || "").replace(/^"|"$/g, '').trim();
+                    let hranaRaw = clean(cols[2]);
+                    let lijekoviRaw = clean(cols[3]);
+
+                    db.push({ 
+                        id: Date.now() + Math.random(), 
+                        datum: clean(cols[0]), 
+                        vrijeme: clean(cols[1]), 
+                        hrana: hranaRaw ? hranaRaw.split(";").map(x => ({ name: x.trim(), meals: [] })) : [], 
+                        lijekovi: lijekoviRaw ? lijekoviRaw.split(";").map(x => ({ name: x.trim(), time: clean(cols[1]), extra: "" })) : [], 
+                        stolica: clean(cols[4]), 
+                        tlak: clean(cols[5]), 
+                        temp: clean(cols[6]), 
+                        bol: clean(cols[7]), 
+                        alergija: clean(cols[8]), 
+                        napomena: clean(cols[9]) 
+                    });
                 }
             });
-            localStorage.setItem('medLog_v14', JSON.stringify(db)); alert("Podaci uvezeni!"); location.reload();
+            localStorage.setItem('medLog_v14', JSON.stringify(db)); alert("Podaci uspješno i točno uvezeni!"); location.reload();
         };
         reader.readAsText(fileInput.files[0]);
     }
